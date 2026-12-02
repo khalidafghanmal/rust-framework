@@ -228,17 +228,27 @@ impl SessionStore for FileStore {
     async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>> {
         let path = self.directory.join(id);
 
-        let Ok(metadata) = tokio::fs::metadata(&path).await else {
-            return Ok(None);
+        // A missing file is a miss. Any other IO failure must surface as an error: treating it as
+        // `None` would start a Write::New session and overwrite the still-present file on save.
+        let metadata = match tokio::fs::metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
         };
+        // Only expire when we know the age. An unavailable mtime used to count as expired, which
+        // also turned into Write::New and could wipe a readable session.
         if metadata
             .modified()
-            .map_or(true, |modified| is_expired(modified, lifetime))
+            .is_ok_and(|modified| is_expired(modified, lifetime))
         {
             return Ok(None);
         }
 
-        Ok(tokio::fs::read_to_string(path).await.ok())
+        match tokio::fs::read_to_string(&path).await {
+            Ok(payload) => Ok(Some(payload)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     async fn write(
@@ -509,6 +519,34 @@ mod tests {
         store.destroy("abc").await.unwrap();
         store.destroy("abc").await.unwrap();
         assert_eq!(store.read("abc", HOUR).await.unwrap(), None);
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn file_stores_treat_a_missing_session_as_a_miss() {
+        let directory = std::env::temp_dir().join(format!("laravel-store-miss-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let store = FileStore::new(&directory);
+
+        assert_eq!(store.read("missing", HOUR).await.unwrap(), None);
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn file_stores_fail_when_a_session_file_cannot_be_read() {
+        let directory = std::env::temp_dir().join(format!("laravel-store-io-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        // A directory where the session file should be makes metadata succeed and the read fail
+        // without needing platform-specific permission tricks.
+        std::fs::create_dir(directory.join("abc")).unwrap();
+        let store = FileStore::new(&directory);
+
+        let error = store.read("abc", HOUR).await.expect_err("a directory isn't a session");
+        assert!(!error.to_string().is_empty());
 
         let _ = std::fs::remove_dir_all(directory);
     }
