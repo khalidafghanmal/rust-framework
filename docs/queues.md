@@ -608,7 +608,7 @@ With these options, a failing job waits 10 seconds before its second attempt and
 | `queue = "podcasts"` | Default queue when `on_queue` is not specified at dispatch | The connection's default queue |
 | `tries = 3` | Maximum number of attempts, including releases | `1` |
 | `backoff = 30.seconds()` | Wait before retrying, or a list such as `[10.seconds(), 1.minutes()]` | No delay |
-| `timeout = 2.minutes()` | Maximum duration for a single attempt | 60 seconds |
+| `timeout = 2.minutes()` | Maximum duration for a single attempt, including finishing its batch and chain | 60 seconds |
 | `retry_for = 1.hours()` | Time window after dispatch during which the job may be retried, replacing `tries` | No limit |
 | `max_errors = 3` | Maximum failed attempts before [stopping retries](#limiting-errors) | Governed by `tries` |
 | `debounce_for`, `max_wait` | Deduplication window for [debounced jobs](#debounced-jobs) | Not debounced |
@@ -617,7 +617,7 @@ With these options, a failing job waits 10 seconds before its second attempt and
 
 Job options are attached to the job type, so updating them applies to jobs already sitting on the queue once you deploy the new code.
 
-When a job exceeds its `timeout`, the worker cancels it at its next `.await` point and fails the attempt with a `JobTimedOut` error. Because Rust futures can only be cancelled at `.await` points, move CPU-bound or blocking work into [`task::spawn_blocking`](tasks.md#blocking-work).
+When a job exceeds its `timeout`, the worker cancels it at its next `.await` point and fails the attempt with a `JobTimedOut` error. The same budget covers finishing the attempt's [batch](#job-batching) and [chain](#job-chains) settle, so a hung settle can't hold the worker forever. Because Rust futures can only be cancelled at `.await` points, move CPU-bound or blocking work into [`task::spawn_blocking`](tasks.md#blocking-work).
 
 When an attempt fails and the job will be retried, the worker logs the error as a warning. Once a job fails permanently, the worker records it in the [failed jobs table](#failed-jobs), invokes its [`failed` hook](#handling-failures), and reports the error through your [error handler](errors.md#reporting-errors). A job with a `retry_for` fails permanently as soon as its window would end before its next attempt, and the failed job keeps that attempt's error.
 
@@ -843,7 +843,7 @@ impl SendNewsletter {
 }
 ```
 
-A job's [`timeout`](#job-options) applies to its middleware and `handle` method together. Middleware runs wherever the job executes, including on the `sync` connection and in [test attempts](#testing-a-job).
+A job's [`timeout`](#job-options) applies to its middleware, `handle` method, and finishing its batch and chain together. Middleware runs wherever the job executes, including on the `sync` connection and in [test attempts](#testing-a-job).
 
 <a name="job-chains"></a>
 ## Job chains

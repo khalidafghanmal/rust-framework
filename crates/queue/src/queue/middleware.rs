@@ -38,9 +38,9 @@ use crate::errors::panic;
 /// ```
 ///
 /// A middleware that skips `handle` without releasing, deleting, or failing the job lets the
-/// attempt succeed. The job's `timeout` covers its middleware and `handle` together, and
-/// middleware don't wrap the job's `failed` hook. A job's middleware are part of its type, so a
-/// change to them also applies to jobs that are already queued.
+/// attempt succeed. The job's `timeout` covers its middleware, `handle`, and finishing its batch
+/// and chain together, and middleware don't wrap the job's `failed` hook. A job's middleware are
+/// part of its type, so a change to them also applies to jobs that are already queued.
 ///
 /// Most middleware are shorter to write as an async function marked with
 /// [`#[middleware]`](macro@super::middleware). That function's parameters after `next` become

@@ -116,7 +116,7 @@ pub mod __queueable {
 /// | `tries = 3` | How many times the job may run, counting releases |
 /// | `max_errors = 2` | How many of the job's runs may fail |
 /// | `backoff = 30.seconds()` or `backoff = [10.seconds(), 1.minutes()]` | How long to wait before each retry |
-/// | `timeout = 2.minutes()` | How long one attempt may run |
+/// | `timeout = 2.minutes()` | How long one attempt may run, including finishing its batch and chain |
 /// | `retry_for = 1.hours()` | How long after dispatch the job may be retried. Replaces the `tries` limit |
 /// | `debounce_for = 30.seconds()` | How long each dispatch waits. Only the latest dispatch with the same debounce ID runs |
 /// | `max_wait = 2.minutes()` | How long later dispatches may keep replacing earlier ones before one runs. Requires `debounce_for` |

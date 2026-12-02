@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -218,31 +219,9 @@ impl Run<'_> {
         let renewals = heartbeat(Arc::clone(self.job)).instrument(untraced());
         let heartbeat = AbortOnDrop(crate::task::spawn(renewals));
 
-        let ran = match tokio::time::timeout(self.timeout, self.payload.attempt(self.place)).await {
-            Ok(Ran {
-                outcome,
-                chain,
-                batch,
-                context,
-            }) => {
-                // The job stays queued until its batch and chain have it, so neither is lost...
-                let outcome = match self.payload.finish(&outcome, chain, batch, context.as_ref()).await {
-                    Ok(()) => outcome,
-                    Err(error) if matches!(outcome, Outcome::Failed { .. }) => {
-                        self.payload.report(error, context.as_ref()).await;
-                        outcome
-                    }
-                    Err(error) => Outcome::Failed { error, retry: true },
-                };
-                (outcome, context)
-            }
-            Err(_) => (
-                Outcome::Failed {
-                    error: JobTimedOut::new(self.timeout).into(),
-                    retry: true,
-                },
-                None,
-            ),
+        let ran = match within_timeout(self.timeout, self.attempt_and_finish()).await {
+            Ok(ran) => ran,
+            Err(timeout) => (Outcome::Failed { error: timeout.into(), retry: true }, None),
         };
         drop(heartbeat);
         if let Some(errors) = &self.errors {
@@ -250,6 +229,26 @@ impl Run<'_> {
         }
 
         ran
+    }
+
+    async fn attempt_and_finish(&self) -> (Outcome, Option<ContextValues>) {
+        let Ran {
+            outcome,
+            chain,
+            batch,
+            context,
+        } = self.payload.attempt(self.place).await;
+        // The job stays queued until its batch and chain have it, so neither is lost...
+        let outcome = match self.payload.finish(&outcome, chain, batch, context.as_ref()).await {
+            Ok(()) => outcome,
+            Err(error) if matches!(outcome, Outcome::Failed { .. }) => {
+                self.payload.report(error, context.as_ref()).await;
+                outcome
+            }
+            Err(error) => Outcome::Failed { error, retry: true },
+        };
+
+        (outcome, context)
     }
 
     async fn settle(&self, outcome: Outcome, context: Option<&ContextValues>) -> Result<JobOutcome> {
@@ -380,6 +379,12 @@ impl Run<'_> {
 
         Ok(JobOutcome::Failed)
     }
+}
+
+async fn within_timeout<T>(timeout: Duration, work: impl Future<Output = T>) -> Result<T, JobTimedOut> {
+    tokio::time::timeout(timeout, work)
+        .await
+        .map_err(|_| JobTimedOut::new(timeout))
 }
 
 async fn heartbeat(job: Reserved) {
@@ -550,5 +555,31 @@ mod tests {
         assert_eq!(backoff(&delays, 2), Duration::from_secs(60));
         assert_eq!(backoff(&delays, 5), Duration::from_secs(60));
         assert_eq!(backoff(&[], 3), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn within_timeout_cancels_work_that_starts_after_handle_returns() {
+        let timeout = Duration::from_millis(50);
+        let result = within_timeout(timeout, async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            "settled"
+        })
+        .await;
+
+        assert_eq!(result, Err(JobTimedOut::new(timeout)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn within_timeout_allows_handle_and_finish_inside_the_budget() {
+        let timeout = Duration::from_millis(50);
+        let result = within_timeout(timeout, async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            "settled"
+        })
+        .await;
+
+        assert_eq!(result, Ok("settled"));
     }
 }
